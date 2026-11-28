@@ -16,6 +16,27 @@ import { useImageUpload } from "@/hooks/useImageUpload";
 
 const REFRESH_INTERVAL = 15000;
 
+const CHECKLIST_ITEMS = [
+  "Verify customer details",
+  "Confirm service requirements",
+  "Complete the requested service",
+  "Check customer satisfaction",
+];
+
+function errorMessageFor(data: { error?: string; reason?: string } | null) {
+  const code = data?.reason ?? data?.error;
+  switch (code) {
+    case "invalid_otp":
+      return "Invalid customer OTP.";
+    case "invalid_transition":
+      return "This change is not allowed for the booking's current status.";
+    case "not_found":
+      return "Booking not found.";
+    default:
+      return code || "Unable to update the booking.";
+  }
+}
+
 export default function OwnerBookingsPage() {
   const [rows, setRows] = useState<BookingRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -28,13 +49,6 @@ export default function OwnerBookingsPage() {
   const [serviceOtp, setServiceOtp] = useState("");
   const { upload, uploading: photoUploading, error: photoUploadError } = useImageUpload();
   const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
-
-  const CHECKLIST_ITEMS = [
-    "Verify customer details",
-    "Confirm service requirements",
-    "Complete the requested service",
-    "Check customer satisfaction",
-  ];
 
   const toggleChecklistItem = (bookingId: string, index: number) => {
     setChecklist((current) => {
@@ -115,12 +129,7 @@ export default function OwnerBookingsPage() {
     [rows]
   );
 
-  // FIX: the original filter relied on JS operator precedence
-  // ("confirmed" || "in_progress" && dateCheck) which parses as
-  // ("confirmed" || ("in_progress" && dateCheck)), so confirmed jobs
-  // ignored the date entirely and in_progress jobs (whose scheduledAt
-  // is almost always already in the past) were filtered out and
-  // silently disappeared from the Accepted Jobs list.
+  // confirmed and in_progress jobs both belong in "Accepted Jobs"
   const acceptedJobs = useMemo(
     () =>
       rows.filter(
@@ -158,7 +167,7 @@ export default function OwnerBookingsPage() {
   const updateStatus = async (
     id: string,
     status: BookingRecord["status"],
-    serviceOtp?: string
+    otp?: string
   ) => {
     setUpdatingId(id);
     setError("");
@@ -172,18 +181,14 @@ export default function OwnerBookingsPage() {
         },
         body: JSON.stringify({
           status,
-          ...(serviceOtp ? { serviceOtp } : {}),
+          ...(otp ? { serviceOtp: otp } : {}),
         }),
       });
 
       const data = await res.json().catch(() => null);
 
-      if (!res.ok) {
-        throw new Error(
-          data?.error === "invalid_otp"
-            ? "Invalid customer OTP."
-            : data?.error || "Unable to update the booking."
-        );
+      if (!res.ok || data?.ok === false) {
+        throw new Error(errorMessageFor(data));
       }
 
       setOtpBookingId(null);
@@ -193,69 +198,67 @@ export default function OwnerBookingsPage() {
     } catch (err) {
       console.error(err);
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to update the booking."
+        err instanceof Error ? err.message : "Unable to update the booking."
       );
     } finally {
       setUpdatingId(null);
     }
   };
 
-const uploadBookingPhoto = async (
-  bookingId: string,
-  type: "before" | "after",
-  file: File
-) => {
-  setPhotoUploadingId(bookingId);
-  setError("");
+  const uploadBookingPhoto = async (
+    bookingId: string,
+    type: "before" | "after",
+    file: File
+  ) => {
+    setPhotoUploadingId(bookingId);
+    setError("");
 
-  try {
-    const formData = new FormData();
-    formData.append("file", file);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
 
-    const uploadRes = await fetch("/api/upload-image", {
-      method: "POST",
-      headers: {
-        ...ownerAuthHeader(),
-      },
-      body: formData,
-    });
+      const uploadRes = await fetch("/api/upload-image", {
+        method: "POST",
+        headers: {
+          ...ownerAuthHeader(),
+        },
+        body: formData,
+      });
 
-    const uploadData = await uploadRes.json().catch(() => null);
+      const uploadData = await uploadRes.json().catch(() => null);
 
-    if (!uploadRes.ok) {
-      throw new Error(uploadData?.error || "Photo upload failed.");
+      if (!uploadRes.ok) {
+        throw new Error(uploadData?.error || "Photo upload failed.");
+      }
+
+      const res = await fetch(`/api/owner/bookings/${bookingId}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...ownerAuthHeader(),
+        },
+        body: JSON.stringify({
+          type,
+          url: uploadData.url,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok) {
+        throw new Error(data?.error || "Unable to save photo.");
+      }
+
+      await load(true);
+    } catch (err) {
+      console.error(err);
+      setError(
+        err instanceof Error ? err.message : "Unable to upload photo."
+      );
+    } finally {
+      setPhotoUploadingId(null);
     }
-
-    const res = await fetch(`/api/owner/bookings/${bookingId}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...ownerAuthHeader(),
-      },
-      body: JSON.stringify({
-        type,
-        url: uploadData.url,
-      }),
-    });
-
-    const data = await res.json().catch(() => null);
-
-    if (!res.ok) {
-      throw new Error(data?.error || "Unable to save photo.");
-    }
-
-    await load(true);
-  } catch (err) {
-    console.error(err);
-    setError(
-      err instanceof Error ? err.message : "Unable to upload photo."
-    );
-  } finally {
-    setPhotoUploadingId(null);
-  }
-};
+  };
 
   if (loading) {
     return (
@@ -273,9 +276,7 @@ const uploadBookingPhoto = async (
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-black text-gray-900">
-            Job Dispatch
-          </h1>
+          <h1 className="text-2xl font-black text-gray-900">Job Dispatch</h1>
           <p className="mt-1 text-sm text-gray-600">
             Manage incoming customer service requests.
           </p>
@@ -288,9 +289,7 @@ const uploadBookingPhoto = async (
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-bold text-gray-700 transition hover:bg-gray-50 disabled:opacity-60"
         >
           <RefreshCw
-            className={`h-4 w-4 ${
-              refreshing ? "animate-spin" : ""
-            }`}
+            className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
           />
           Refresh
         </button>
@@ -359,9 +358,7 @@ const uploadBookingPhoto = async (
           {incomingJobs.length === 0 && (
             <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-8 text-center">
               <Clock3 className="mx-auto h-8 w-8 text-gray-400" />
-              <p className="mt-3 font-bold text-gray-700">
-                No incoming jobs
-              </p>
+              <p className="mt-3 font-bold text-gray-700">No incoming jobs</p>
               <p className="mt-1 text-sm text-gray-500">
                 New customer requests will appear here automatically.
               </p>
@@ -396,19 +393,18 @@ const uploadBookingPhoto = async (
                   <div className="mt-3 flex flex-col gap-2 text-sm text-gray-600 sm:flex-row sm:flex-wrap sm:gap-4">
                     <span className="inline-flex items-center gap-1.5">
                       <CalendarDays className="h-4 w-4" />
-                      {new Date(
-                        booking.scheduledAt
-                      ).toLocaleDateString("en-IN")}
+                      {new Date(booking.scheduledAt).toLocaleDateString("en-IN")}
                     </span>
 
                     <span className="inline-flex items-center gap-1.5">
                       <Clock3 className="h-4 w-4" />
-                      {new Date(
-                        booking.scheduledAt
-                      ).toLocaleTimeString("en-IN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      {new Date(booking.scheduledAt).toLocaleTimeString(
+                        "en-IN",
+                        {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }
+                      )}
                     </span>
                   </div>
                 </div>
@@ -422,23 +418,17 @@ const uploadBookingPhoto = async (
                   <button
                     type="button"
                     disabled={updatingId === booking.id}
-                    onClick={() =>
-                      void updateStatus(booking.id, "confirmed")
-                    }
+                    onClick={() => void updateStatus(booking.id, "confirmed")}
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-black text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    {updatingId === booking.id
-                      ? "Updating..."
-                      : "Accept Job"}
+                    {updatingId === booking.id ? "Updating..." : "Accept Job"}
                   </button>
 
                   <button
                     type="button"
                     disabled={updatingId === booking.id}
-                    onClick={() =>
-                      void updateStatus(booking.id, "cancelled")
-                    }
+                    onClick={() => void updateStatus(booking.id, "cancelled")}
                     className="inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2.5 text-sm font-black text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <XCircle className="h-4 w-4" />
@@ -480,9 +470,7 @@ const uploadBookingPhoto = async (
                   </p>
 
                   <p className="mt-1 text-xs text-gray-500">
-                    {new Date(
-                      booking.scheduledAt
-                    ).toLocaleString("en-IN")}
+                    {new Date(booking.scheduledAt).toLocaleString("en-IN")}
                   </p>
                 </div>
 
@@ -501,8 +489,7 @@ const uploadBookingPhoto = async (
 
                     <div className="space-y-2">
                       {CHECKLIST_ITEMS.map((item, index) => {
-                        const checked =
-                          checklist[booking.id]?.[index] ?? false;
+                        const checked = checklist[booking.id]?.[index] ?? false;
 
                         return (
                           <label
@@ -520,9 +507,7 @@ const uploadBookingPhoto = async (
 
                             <span
                               className={
-                                checked
-                                  ? "line-through text-gray-400"
-                                  : ""
+                                checked ? "line-through text-gray-400" : ""
                               }
                             >
                               {item}
@@ -531,6 +516,7 @@ const uploadBookingPhoto = async (
                         );
                       })}
                     </div>
+
                     <div className="mt-5 border-t border-gray-200 pt-4">
                       <p className="mb-3 text-sm font-black text-gray-900">
                         Service Photo Proof
@@ -604,8 +590,8 @@ const uploadBookingPhoto = async (
                         </p>
                       )}
 
-                      {(booking.beforePhotoUrls?.length ||
-                        booking.afterPhotoUrls?.length) ? (
+                      {booking.beforePhotoUrls?.length ||
+                        booking.afterPhotoUrls?.length ? (
                         <div className="mt-4 grid gap-3 sm:grid-cols-2">
                           {booking.beforePhotoUrls?.map((url) => (
                             <img
@@ -628,16 +614,13 @@ const uploadBookingPhoto = async (
                       ) : null}
                     </div>
                   </div>
-                  
                 )}
 
                 {booking.status === "confirmed" && (
                   <button
                     type="button"
                     disabled={updatingId === booking.id}
-                    onClick={() =>
-                      void updateStatus(booking.id, "in_progress")
-                    }
+                    onClick={() => void updateStatus(booking.id, "in_progress")}
                     className="inline-flex items-center gap-2 rounded-lg bg-[#1a2d5c] px-3 py-2 text-xs font-black text-white disabled:opacity-60"
                   >
                     <CheckCircle2 className="h-4 w-4" />
@@ -677,8 +660,7 @@ const uploadBookingPhoto = async (
                         <button
                           type="button"
                           disabled={
-                            serviceOtp.length !== 6 ||
-                            updatingId === booking.id
+                            serviceOtp.length !== 6 || updatingId === booking.id
                           }
                           onClick={() =>
                             void updateStatus(
@@ -689,7 +671,9 @@ const uploadBookingPhoto = async (
                           }
                           className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-black text-white disabled:opacity-50"
                         >
-                          {updatingId === booking.id ? "Verifying..." : "Verify OTP"}
+                          {updatingId === booking.id
+                            ? "Verifying..."
+                            : "Verify OTP"}
                         </button>
                       </div>
                     )}
@@ -714,28 +698,29 @@ const uploadBookingPhoto = async (
                     No Phone
                   </button>
                 )}
-            {booking.serviceAddress ? (
-              <a
-                href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                  booking.serviceAddress
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-xs font-black text-gray-700 hover:bg-gray-50"
-              >
-                <MapPin className="h-4 w-4" />
-                Navigate
-              </a>
-            ) : (
-              <button
-                type="button"
-                disabled
-                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-xs font-black text-gray-400"
-              >
-                <MapPin className="h-4 w-4" />
-                No Address
-              </button>
-            )}
+
+                {booking.serviceAddress ? (
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                      booking.serviceAddress
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-xs font-black text-gray-700 hover:bg-gray-50"
+                  >
+                    <MapPin className="h-4 w-4" />
+                    Navigate
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-xs font-black text-gray-400"
+                  >
+                    <MapPin className="h-4 w-4" />
+                    No Address
+                  </button>
+                )}
               </div>
             </article>
           ))}
