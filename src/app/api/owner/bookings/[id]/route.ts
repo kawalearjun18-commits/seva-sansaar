@@ -1,6 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import {setBookingStatus,updateBookingPhotoProof,} from "@/lib/server/businessStore";
+import { setBookingStatus, updateBookingPhotoProof } from "@/lib/server/businessStore";
 import { parseOwnerAuth } from "@/lib/server/ownerAuth";
+import type { BookingRecord } from "@/lib/types/owner";
+
+const OWNER_STATUSES: BookingRecord["status"][] = [
+  "pending",
+  "confirmed",
+  "in_progress",
+  "cancelled",
+  "completed",
+];
+
+/** Never send the OTP to the owner's browser. */
+function withoutOtp(booking: BookingRecord) {
+  const { serviceOtp, ...safe } = booking;
+  void serviceOtp;
+  return safe;
+}
 
 export async function PATCH(
   req: NextRequest,
@@ -14,20 +30,15 @@ export async function PATCH(
   }
 
   const body = (await req.json()) as {
-    status?:
-      | "pending"
-      | "confirmed"
-      | "in_progress"
-      | "cancelled"
-      | "completed";
+    status?: BookingRecord["status"];
     serviceOtp?: string;
   };
 
-  if (!body.status) {
-    return NextResponse.json({ error: "status required" }, { status: 400 });
+  if (!body.status || !OWNER_STATUSES.includes(body.status)) {
+    return NextResponse.json({ error: "Valid status required" }, { status: 400 });
   }
 
-  const row = await setBookingStatus(
+  const result = await setBookingStatus(
     auth.businessId,
     auth.ownerSecret,
     id,
@@ -35,11 +46,13 @@ export async function PATCH(
     body.serviceOtp
   );
 
-  if (!row) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!result.ok) {
+    const httpStatus =
+      result.reason === "not_found" ? 404 : result.reason === "invalid_transition" ? 409 : 400;
+    return NextResponse.json({ ok: false, reason: result.reason }, { status: httpStatus });
   }
 
-  return NextResponse.json(row);
+  return NextResponse.json({ ok: true, booking: withoutOtp(result.booking) });
 }
 
 export async function POST(
@@ -59,17 +72,11 @@ export async function POST(
   };
 
   if (!body.type || !body.url) {
-    return NextResponse.json(
-      { error: "type and url are required" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "type and url are required" }, { status: 400 });
   }
 
   if (body.type !== "before" && body.type !== "after") {
-    return NextResponse.json(
-      { error: "Invalid photo type" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Invalid photo type" }, { status: 400 });
   }
 
   const booking = await updateBookingPhotoProof(
@@ -81,11 +88,8 @@ export async function POST(
   );
 
   if (!booking) {
-    return NextResponse.json(
-      { error: "Booking not found" },
-      { status: 404 }
-    );
+    return NextResponse.json({ error: "Booking not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ booking });
+  return NextResponse.json({ booking: withoutOtp(booking) });
 }
