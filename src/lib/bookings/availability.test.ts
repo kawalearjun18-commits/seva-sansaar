@@ -128,12 +128,42 @@ describe("getAvailableSlots", () => {
     it("applies lead time on the same day", () => {
         // now = Monday 09:30 local, lead 120 min => earliest start 11:30
         const slots = getAvailableSlots({
-            availability: { ...baseAvailability, weekly: { ...baseAvailability.weekly, mon: { open: "09:00", close: "15:00" } } },
-            date: "2030-01-07",
+            availability: {
+                ...baseAvailability,
+                weekly: {
+                    ...baseAvailability.weekly,
+                    mon: { open: "09:00", close: "15:00" },
+                },
+            },
+            date: MONDAY,
             existing: [],
             durationMin: 60,
             now: new Date("2030-01-07T09:30:00"),
         });
         expect(slots).toEqual(["12:00", "13:00", "14:00"]);
+    });
+
+    it("keeps a buffer around existing bookings", () => {
+        const slots = getAvailableSlots({
+            availability: baseAvailability,
+            date: MONDAY,
+            existing: [{ startMin: toMin("10:00"), endMin: toMin("11:00") }],
+            durationMin: 60,
+            bufferMin: 30,
+            now: farPast,
+        });
+        // 09:00 and 11:00 both touch the 30 min buffer, so nothing is free
+        expect(slots).toEqual([]);
+    });
+
+    it("uses the local date for same-day checks", () => {
+        const slots = getAvailableSlots({
+            availability: baseAvailability,
+            date: MONDAY,
+            existing: [],
+            durationMin: 60,
+            now: new Date("2030-01-07T00:30:00"),
+        });
+        expect(slots).toEqual(["09:00", "10:00", "11:00"]);
     });
 });

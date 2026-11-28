@@ -10,6 +10,7 @@ export type SlotInput = {
     now: Date;
     stepMin?: number; // gap between slot starts, default 60
     leadTimeMin?: number; // minimum notice before a slot, default 120
+    bufferMin?: number; // gap kept before and after each busy range, default 0
 };
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
@@ -40,6 +41,7 @@ export function getAvailableSlots(input: SlotInput): string[] {
     const { availability, date, existing, durationMin, now } = input;
     const step = input.stepMin ?? 60;
     const lead = input.leadTimeMin ?? 120;
+    const buffer = input.bufferMin ?? 0;
 
     // 1. Fully blocked date
     if (availability.blockedDates.includes(date)) return [];
@@ -76,7 +78,10 @@ export function getAvailableSlots(input: SlotInput): string[] {
     for (let start = open; start + durationMin <= close; start += step) {
         if (start < earliest) continue;
         const range = { startMin: start, endMin: start + durationMin };
-        if (busy.some((b) => overlaps(range, b))) continue;
+        const clashes = busy.some((b) =>
+            overlaps(range, { startMin: b.startMin - buffer, endMin: b.endMin + buffer })
+        );
+        if (clashes) continue;
         slots.push(toHHMM(start));
     }
     return slots;
