@@ -25,6 +25,13 @@ export function toHHMM(min: number): string {
     return `${h}:${m}`;
 }
 
+function localDateString(d: Date): string {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+}
+
 function overlaps(a: BusyRange, b: BusyRange): boolean {
     return a.startMin < b.endMin && b.startMin < a.endMin;
 }
@@ -57,7 +64,7 @@ export function getAvailableSlots(input: SlotInput): string[] {
     ];
 
     // 4. Earliest allowed start (same-day cutoff + lead time)
-    const today = now.toISOString().slice(0, 10);
+    const today = localDateString(now);
     let earliest = 0;
     if (date < today) return [];
     if (date === today) {
