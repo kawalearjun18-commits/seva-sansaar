@@ -1,16 +1,16 @@
 /**
- * A6 – PATCH /api/bookings/[id]/status  — update booking status
+ * PATCH /api/bookings/[id]/status
+ * Customer, guest or admin requests a status change.
+ * All rules live in transitionBooking (state machine), not here.
  * Guest cancellations: pass { status, guestPhone } matching the booking phone.
- * Rate limited for guest cancellations to prevent abuse.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { verifyToken } from "@/lib/auth-helpers";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { normalizePhone } from "@/lib/phone";
 import { checkRateLimit, getClientIp, RATE_LIMITS } from "@/lib/rate-limiter";
-import type { BookingStatus } from "@/lib/types";
-
-const VALID_STATUSES: BookingStatus[] = ["pending", "confirmed", "cancelled", "completed"];
+import { BOOKING_STATUSES, type Actor, type BookingStatus } from "@/lib/bookings/stateMachine";
+import { transitionBooking } from "@/lib/bookings/transitionBooking";
 
 export const dynamic = "force-dynamic";
 
@@ -19,14 +19,10 @@ export async function PATCH(
   ctx: { params: Promise<{ id: string }> }
 ) {
   try {
-    // Rate limiting
     const ip = getClientIp(req.headers);
     const rateLimit = checkRateLimit(ip, RATE_LIMITS.BOOKING_CREATE.max, RATE_LIMITS.BOOKING_CREATE.windowMs);
     if (!rateLimit.allowed) {
-      return NextResponse.json(
-        { error: "Too many requests. Please try again later." },
-        { status: 429 }
-      );
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
     }
 
     const { id } = await ctx.params;
@@ -35,41 +31,58 @@ export async function PATCH(
       return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
     }
 
-    const body = (await req.json()) as { status: BookingStatus; guestPhone?: string };
-    const { status } = body;
-
-    if (!VALID_STATUSES.includes(status)) {
-      return NextResponse.json({ error: "Invalid status value. Must be one of: pending, confirmed, cancelled, completed." }, { status: 400 });
+    const body = (await req.json()) as { status?: BookingStatus; guestPhone?: string; reason?: string };
+    const to = body.status;
+    if (!to || !BOOKING_STATUSES.includes(to)) {
+      return NextResponse.json(
+        { error: `Invalid status. Must be one of: ${BOOKING_STATUSES.join(", ")}.` },
+        { status: 400 }
+      );
     }
 
-    const docRef = db.collection("bookings").doc(id);
-    const snapshot = await docRef.get();
-
+    const snapshot = await db.collection("bookings").doc(id).get();
     if (!snapshot.exists) {
       return NextResponse.json({ error: "Booking not found" }, { status: 404 });
     }
+    const userId = String(snapshot.data()?.userId ?? "");
 
-    const existing = snapshot.data() as Record<string, unknown>;
-    const userId = String(existing.userId ?? "");
-
+    // Work out who is calling
     const decoded = await verifyToken(req);
-
-    let allowed = false;
+    let actor: Actor | null = null;
+    let actorId: string | undefined;
     if (decoded) {
-      allowed = existing.userId === decoded.uid || decoded.admin === true;
+      if (decoded.admin === true) {
+        actor = "admin";
+        actorId = decoded.uid;
+      } else if (userId === decoded.uid) {
+        actor = "customer";
+        actorId = decoded.uid;
+      }
     } else if (userId.startsWith("guest:") && body.guestPhone) {
-      const gp = normalizePhone(body.guestPhone);
-      allowed = userId === `guest:${gp}`;
+      if (userId === `guest:${normalizePhone(body.guestPhone)}`) {
+        actor = "customer";
+        actorId = userId;
+      }
     }
 
-    if (!allowed) {
+    if (!actor) {
       return NextResponse.json({ error: "Forbidden. You can only modify your own bookings." }, { status: 403 });
     }
 
-    const updatedAt = new Date().toISOString();
-    await docRef.update({ status, updatedAt });
+    const result = await transitionBooking(db, {
+      bookingId: id,
+      to,
+      actor,
+      actorId,
+      reason: body.reason,
+    });
 
-    return NextResponse.json({ id, status, updatedAt });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.reason }, { status: result.httpStatus });
+    }
+
+    // TODO (notification step): enqueue result.effects here, never send inline.
+    return NextResponse.json({ id, from: result.from, status: result.to });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error("[PATCH /api/bookings/[id]/status]", err);
