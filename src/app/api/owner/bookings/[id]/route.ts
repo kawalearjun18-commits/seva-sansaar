@@ -49,7 +49,7 @@ export async function PATCH(
   if (!result.ok) {
     const httpStatus =
       result.reason === "not_found" ? 404 : result.reason === "invalid_transition" ? 409 : 400;
-    return NextResponse.json({ ok: false, reason: result.reason }, { status: httpStatus });
+    return NextResponse.json({ ok: false, error: result.reason, reason: result.reason }, { status: httpStatus });
   }
 
   return NextResponse.json({ ok: true, booking: withoutOtp(result.booking) });
