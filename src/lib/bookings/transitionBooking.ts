@@ -1,6 +1,7 @@
 import { FieldValue, type Firestore, type DocumentReference } from "firebase-admin/firestore";
 import { checkTransition, type Actor, type BookingStatus } from "./stateMachine";
 import { checkOtp, createOtpRecord, generateOtp, type OtpRecord } from "./otp";
+import { calculateRefund } from "./refund";
 
 export type TransitionInput = {
     bookingId: string;
@@ -28,11 +29,10 @@ export type TransitionResult =
         from: BookingStatus;
         to: BookingStatus;
         effects: string[];
-        /**
-         * Plain OTP, only set when the job starts. For the notification
-         * queue (send to the customer). NEVER put this in an owner response.
-         */
+        /** Plain OTP, only set when the job starts. For the notification queue. NEVER in an owner response. */
         issuedOtp?: string;
+        /** Set when a refund document was written. */
+        refundAmount?: number;
     }
     | {
         ok: false;
@@ -43,6 +43,14 @@ export type TransitionResult =
 // Must match the lock id used in createBooking.ts
 function slotLockId(businessId: string, date: string, startTime: string) {
     return `${businessId}_${date}_${startTime.replace(":", "")}`;
+}
+
+/** "HH:MM" + YYYY-MM-DD as India time -> epoch ms */
+function startMsFrom(date: string, startTime: string): number | null {
+    const base = Date.parse(`${date}T00:00:00Z`);
+    const m = startTime.match(/^(\d{2}):(\d{2})$/);
+    if (Number.isNaN(base) || !m) return null;
+    return base + (Number(m[1]) * 60 + Number(m[2])) * 60_000 - 5.5 * 3_600_000;
 }
 
 export async function transitionBooking(
@@ -81,8 +89,7 @@ export async function transitionBooking(
 
             const verdict = checkOtp(record, input.otp, input.bookingId, nowMs);
             if (!verdict.ok) {
-                // A wrong guess must be counted inside this transaction,
-                // otherwise parallel guesses would all look like attempt #1.
+                // Count a wrong guess inside this transaction so parallel guesses cannot all be "attempt #1".
                 if (verdict.reason === "wrong") {
                     tx.update(ref, { "otp.attempts": record.attempts + 1, updatedAt: now });
                 }
@@ -105,8 +112,7 @@ export async function transitionBooking(
             }
         }
 
-        // Find the slot lock to release (only if it belongs to this booking).
-        // Old bookings without startTime have no lock, so they are skipped.
+        // Slot lock to release (only if it belongs to this booking).
         let lockToDelete: DocumentReference | null = null;
         if (
             effects.includes("release_slot") &&
@@ -120,6 +126,46 @@ export async function transitionBooking(
             const lockSnap = await tx.get(lockRef);
             if (lockSnap.exists && lockSnap.data()?.bookingId === input.bookingId) {
                 lockToDelete = lockRef;
+            }
+        }
+
+        // Refund handoff: one document per booking, id = booking id (so never twice).
+        let refundRef: DocumentReference | null = null;
+        let refundDoc: Record<string, unknown> | null = null;
+        if (effects.includes("start_refund")) {
+            const amount = Number(data.estimatedAmount ?? 0);
+            const startMs =
+                data.date && data.startTime
+                    ? startMsFrom(String(data.date), String(data.startTime))
+                    : null;
+            const cancelledBy =
+                input.actor === "owner" || input.actor === "admin"
+                    ? "owner"
+                    : input.actor === "system"
+                        ? "system"
+                        : "customer";
+            const calc = calculateRefund({
+                amount,
+                cancelledBy,
+                startMs: startMs ?? nowMs, // unknown start time: treated as "late"
+                nowMs,
+            });
+            if (calc.refundAmount > 0) {
+                refundRef = db.collection("refunds").doc(input.bookingId);
+                const existing = await tx.get(refundRef);
+                if (!existing.exists) {
+                    refundDoc = {
+                        bookingId: input.bookingId,
+                        businessId: data.businessId ?? null,
+                        userId: data.userId ?? null,
+                        originalAmount: amount,
+                        refundAmount: calc.refundAmount,
+                        percent: calc.percent,
+                        cancelledBy,
+                        status: "pending", // WS11 picks this up and sets processed / failed
+                        createdAt: now,
+                    };
+                }
             }
         }
 
@@ -149,7 +195,17 @@ export async function transitionBooking(
         if (lockToDelete) {
             tx.delete(lockToDelete);
         }
+        if (refundRef && refundDoc) {
+            tx.set(refundRef, refundDoc);
+        }
 
-        return { ok: true, from, to: input.to, effects, ...(issuedOtp ? { issuedOtp } : {}) };
+        return {
+            ok: true,
+            from,
+            to: input.to,
+            effects,
+            ...(issuedOtp ? { issuedOtp } : {}),
+            ...(refundDoc ? { refundAmount: refundDoc.refundAmount as number } : {}),
+        };
     });
 }
