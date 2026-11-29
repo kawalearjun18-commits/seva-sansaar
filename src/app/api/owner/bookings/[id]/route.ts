@@ -1,21 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { setBookingStatus, updateBookingPhotoProof } from "@/lib/server/businessStore";
+import { getAdminDb } from "@/lib/firebase/admin";
+import { updateBookingPhotoProof } from "@/lib/server/businessStore";
 import { parseOwnerAuth } from "@/lib/server/ownerAuth";
+import { transitionBooking } from "@/lib/bookings/transitionBooking";
+import { BOOKING_STATUSES, type BookingStatus } from "@/lib/bookings/stateMachine";
 import type { BookingRecord } from "@/lib/types/owner";
 
-const OWNER_STATUSES: BookingRecord["status"][] = [
-  "pending",
-  "confirmed",
-  "in_progress",
-  "cancelled",
-  "completed",
-];
-
-/** Never send the OTP to the owner's browser. */
+/** Never send the OTP (plain or hashed) to the owner's browser. */
 function withoutOtp(booking: BookingRecord) {
   const { serviceOtp, ...safe } = booking;
   void serviceOtp;
-  return safe;
+  const rest = safe as Record<string, unknown>;
+  delete rest.otp;
+  return rest;
 }
 
 export async function PATCH(
@@ -30,29 +27,48 @@ export async function PATCH(
   }
 
   const body = (await req.json()) as {
-    status?: BookingRecord["status"];
+    status?: BookingStatus;
     serviceOtp?: string;
+    reason?: string;
   };
 
-  if (!body.status || !OWNER_STATUSES.includes(body.status)) {
+  if (!body.status || !BOOKING_STATUSES.includes(body.status)) {
     return NextResponse.json({ error: "Valid status required" }, { status: 400 });
   }
 
-  const result = await setBookingStatus(
-    auth.businessId,
-    auth.ownerSecret,
-    id,
-    body.status,
-    body.serviceOtp
-  );
-
-  if (!result.ok) {
-    const httpStatus =
-      result.reason === "not_found" ? 404 : result.reason === "invalid_transition" ? 409 : 400;
-    return NextResponse.json({ ok: false, error: result.reason, reason: result.reason }, { status: httpStatus });
+  const db = getAdminDb();
+  if (!db) {
+    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
   }
 
-  return NextResponse.json({ ok: true, booking: withoutOtp(result.booking) });
+  // The booking must belong to this owner's business
+  const snap = await db.collection("bookings").doc(id).get();
+  if (!snap.exists || snap.data()?.businessId !== auth.businessId) {
+    return NextResponse.json({ ok: false, error: "not_found", reason: "not_found" }, { status: 404 });
+  }
+
+  const result = await transitionBooking(db, {
+    bookingId: id,
+    to: body.status,
+    actor: "owner",
+    actorId: auth.businessId,
+    reason: body.reason,
+    otp: body.serviceOtp,
+  });
+
+  if (!result.ok) {
+    return NextResponse.json(
+      { ok: false, error: result.reason, reason: result.reason },
+      { status: result.httpStatus }
+    );
+  }
+
+  // TODO (notification step): if result.issuedOtp is set, enqueue it for the
+  // CUSTOMER. It must never appear in this response.
+  return NextResponse.json({
+    ok: true,
+    booking: { id, status: result.to, previousStatus: result.from },
+  });
 }
 
 export async function POST(
