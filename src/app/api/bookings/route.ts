@@ -2,12 +2,13 @@
  * POST /api/bookings: authenticated Firebase users OR guest booking (guestBooking: true)
  * GET /api/bookings: admin only (returns paginated bookings)
  * Creation goes through createBookingAtomic (slot lock + idempotency).
+ * Notifications are queued, never sent inline.
  */
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyToken } from "@/lib/auth-helpers";
 import { getAdminDb } from "@/lib/firebase/admin";
-import { sendBookingConfirmation } from "@/lib/notifications/send";
+import { enqueueNotification } from "@/lib/notifications/queue";
 import { normalizePhone } from "@/lib/phone";
 import { validateBookingForm, sanitizeText } from "@/lib/validation";
 import { checkRateLimit, getClientIp, RATE_LIMITS } from "@/lib/rate-limiter";
@@ -201,17 +202,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ id: result.id, duplicate: true }, { status: 200 });
     }
 
-    // TODO (notification step): replace with a queue job. Never send inline.
-    void sendBookingConfirmation({
-      toEmail: booking.userEmail,
-      toPhone: booking.userPhone,
-      customerName: booking.userName,
-      businessName: booking.businessName,
-      service: booking.service,
-      date: booking.date,
-      timeSlot: booking.timeSlot,
-      bookingId: result.id,
-    });
+    // Queue the "created" message. A queue failure must never fail the booking.
+    try {
+      await enqueueNotification(db, {
+        type: "created",
+        toEmail: booking.userEmail,
+        toPhone: booking.userPhone || undefined,
+        dedupeKey: `${result.id}_created`,
+        data: {
+          customerName: booking.userName,
+          businessName: booking.businessName,
+          service: booking.service,
+          date: booking.date,
+          timeSlot: booking.timeSlot,
+          bookingId: result.id,
+        },
+      });
+    } catch (err) {
+      console.error("[POST /api/bookings] enqueue failed", err);
+    }
 
     return NextResponse.json({ id: result.id, ...booking }, { status: 201 });
   } catch (err) {
