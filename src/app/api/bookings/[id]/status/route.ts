@@ -11,6 +11,7 @@ import { normalizePhone } from "@/lib/phone";
 import { checkRateLimit, getClientIp, RATE_LIMITS } from "@/lib/rate-limiter";
 import { BOOKING_STATUSES, type Actor, type BookingStatus } from "@/lib/bookings/stateMachine";
 import { transitionBooking } from "@/lib/bookings/transitionBooking";
+import { enqueueForTransition } from "@/lib/notifications/enqueueForTransition";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +82,11 @@ export async function PATCH(
       return NextResponse.json({ error: result.reason }, { status: result.httpStatus });
     }
 
-    // TODO (notification step): enqueue result.effects here, never send inline.
+    try {
+      await enqueueForTransition(db, { bookingId: id, effects: result.effects });
+    } catch (err) {
+      console.error("[PATCH /api/bookings/[id]/status] enqueue failed", err);
+    }
     return NextResponse.json({ id, from: result.from, status: result.to });
   } catch (err) {
     if (err instanceof Response) return err;

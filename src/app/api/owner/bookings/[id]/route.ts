@@ -4,6 +4,7 @@ import { updateBookingPhotoProof } from "@/lib/server/businessStore";
 import { parseOwnerAuth } from "@/lib/server/ownerAuth";
 import { transitionBooking } from "@/lib/bookings/transitionBooking";
 import { BOOKING_STATUSES, type BookingStatus } from "@/lib/bookings/stateMachine";
+import { enqueueForTransition } from "@/lib/notifications/enqueueForTransition";
 import type { BookingRecord } from "@/lib/types/owner";
 
 /** Never send the OTP (plain or hashed) to the owner's browser. */
@@ -63,8 +64,18 @@ export async function PATCH(
     );
   }
 
-  // TODO (notification step): if result.issuedOtp is set, enqueue it for the
-  // CUSTOMER. It must never appear in this response.
+  // Queue messages. The plain OTP goes to the CUSTOMER's job only,
+  // never into this response. A queue failure must not fail the change.
+  try {
+    await enqueueForTransition(db, {
+      bookingId: id,
+      effects: result.effects,
+      issuedOtp: result.issuedOtp,
+    });
+  } catch (err) {
+    console.error("[PATCH /api/owner/bookings/[id]] enqueue failed", err);
+  }
+
   return NextResponse.json({
     ok: true,
     booking: { id, status: result.to, previousStatus: result.from },
