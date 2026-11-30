@@ -17,6 +17,10 @@ export function getAdminApp(): admin.app.App | null {
   if (admin.apps.length > 0) {
     return admin.apps[0]!;
   }
+  // Local tests: the Firestore emulator needs no credentials.
+  if (process.env.FIRESTORE_EMULATOR_HOST && process.env.NODE_ENV !== "production") {
+    return admin.initializeApp({ projectId: process.env.FIREBASE_ADMIN_PROJECT_ID ?? "demo-seva" });
+  }
   const cfg = getServiceAccountConfig();
   if (!cfg) return null;
   return admin.initializeApp({
@@ -90,3 +94,4 @@ export const adminAuth = proxyAuth();
 export const adminStorage = proxyStorage();
 
 export default getAdminApp;
+
