@@ -66,6 +66,7 @@
     "dotenv": "^17.4.1",
     "eslint": "^8",
     "eslint-config-next": "^15.5.15",
+    "fast-check": "^4.11.0",
     "firebase-tools": "^15.37.0",
     "jsdom": "^29.0.2",
     "supabase": "^2.93.1",
