@@ -40,3 +40,7 @@ next-env.d.ts
 
 # Firebase emulator logs
 *-debug.log
+
+# Playwright
+test-results/
+playwright-report/
