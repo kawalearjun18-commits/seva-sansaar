@@ -11,6 +11,7 @@ export type SlotInput = {
     stepMin?: number; // gap between slot starts, default 60
     leadTimeMin?: number; // minimum notice before a slot, default 120
     bufferMin?: number; // gap kept before and after each busy range, default 0
+  travelMin?: number; // extra gap for travel between jobs, added to buffer
 };
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
@@ -41,7 +42,7 @@ export function getAvailableSlots(input: SlotInput): string[] {
     const { availability, date, existing, durationMin, now } = input;
     const step = input.stepMin ?? 60;
     const lead = input.leadTimeMin ?? 120;
-    const buffer = input.bufferMin ?? 0;
+    const buffer = (input.bufferMin ?? 0) + (input.travelMin ?? 0);
 
     // 1. Fully blocked date
     if (availability.blockedDates.includes(date)) return [];

@@ -41,7 +41,7 @@ export async function createBookingAtomic(
             createdAt: now,
             updatedAt: now,
         });
-        tx.set(lockRef, { bookingId: bookingRef.id, createdAt: now });
+        tx.set(lockRef, { bookingId: bookingRef.id, businessId: input.businessId, date: input.date, startTime: input.startTime, createdAt: now });
         tx.set(idemRef, { bookingId: bookingRef.id, createdAt: now });
 
         return { ok: true as const, id: bookingRef.id, duplicate: false };
