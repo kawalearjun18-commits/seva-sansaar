@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import type { Query } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { localDb } from "@/lib/server/localDb";
+import { toOwnerView } from "@/lib/bookings/ownerView";
 import type {
   AnalyticsEvent,
   AnalyticsEventType,
@@ -204,7 +205,7 @@ export async function listBookingsForBusiness(businessId: string): Promise<Booki
   if (db) {
     const snap = await db.collection(COL_BOOKINGS).where("businessId", "==", businessId).get();
     return snap.docs
-      .map((d) => d.data() as BookingRecord)
+      .map((d) => toOwnerView(d.id, d.data()) as unknown as BookingRecord)
       .sort((a, b) => (a.scheduledAt < b.scheduledAt ? 1 : -1));
   }
   return Object.values(localDb.read().bookings)
@@ -530,3 +531,4 @@ export async function setBusinessApproval(
   b.updatedAt = new Date().toISOString();
   localDb.write(data);
 }
+
