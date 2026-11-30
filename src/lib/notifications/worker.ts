@@ -43,6 +43,20 @@ export async function processDueNotifications(
             return j;
         });
         if (!claimed) continue;
+        // A reminder for an old time (booking was rescheduled, cancelled or finished) is dropped
+        if (claimed.type === "reminder") {
+            const bSnap = await db.collection("bookings").doc(claimed.data.bookingId).get();
+            const bd = bSnap.data();
+            const stale =
+                !bd ||
+                bd.status !== "confirmed" ||
+                bd.date !== claimed.data.date ||
+                bd.timeSlot !== claimed.data.timeSlot;
+            if (stale) {
+                await doc.ref.update({ status: "failed", lastError: "stale_reminder" });
+                continue;
+            }
+        }
 
         const rendered = renderTemplate(claimed.type, claimed.data);
         const result = await send({

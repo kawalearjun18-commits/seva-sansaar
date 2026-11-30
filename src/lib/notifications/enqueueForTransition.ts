@@ -62,7 +62,8 @@ export async function enqueueForTransition(
                             type: "reminder",
                             ...to,
                             runAt,
-                            dedupeKey: `${id}_reminder_${hours}h`,
+                            // start time in the key: a new time gets new reminders
+                            dedupeKey: `${id}_reminder_${hours}h_${start}`,
                             data: { ...base, hoursBefore: hours },
                         })
                     );
