@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { parseOwnerAuth } from "@/lib/server/ownerAuth";
+import { getBusinessBySecret } from "@/lib/server/businessStore";
 import { acceptReschedule, declineReschedule } from "@/lib/bookings/reschedule";
 import { enqueueForTransition } from "@/lib/notifications/enqueueForTransition";
 
@@ -21,7 +22,12 @@ export async function POST(
         return NextResponse.json({ error: "action must be accept or decline" }, { status: 400 });
     }
 
-    const db = getAdminDb();
+    const business = await getBusinessBySecret(auth.businessId, auth.ownerSecret);
+  if (!business) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const db = getAdminDb();
     if (!db) {
         return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
     }

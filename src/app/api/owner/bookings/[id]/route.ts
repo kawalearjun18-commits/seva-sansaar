@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminDb } from "@/lib/firebase/admin";
-import { updateBookingPhotoProof } from "@/lib/server/businessStore";
+import { updateBookingPhotoProof, getBusinessBySecret } from "@/lib/server/businessStore";
 import { parseOwnerAuth } from "@/lib/server/ownerAuth";
 import { transitionBooking } from "@/lib/bookings/transitionBooking";
 import { BOOKING_STATUSES, type BookingStatus } from "@/lib/bookings/stateMachine";
@@ -40,6 +40,12 @@ export async function PATCH(
   const db = getAdminDb();
   if (!db) {
     return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
+  }
+
+  // Verify the owner secret (parseOwnerAuth only decodes the header)
+  const business = await getBusinessBySecret(auth.businessId, auth.ownerSecret);
+  if (!business) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   // The booking must belong to this owner's business
